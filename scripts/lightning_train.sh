@@ -38,7 +38,7 @@ pip install -q --no-deps -e . && pip install -q "numpy>=1.24"
 
 mkdir -p data "$OUT_DIR"
 tar -xf "$DATA_TAR" -C data
-DATA=data/$(tar -tf "$DATA_TAR" | head -1 | cut -d/ -f1)
+DATA=${DATA:-data/$(basename "$DATA_TAR" .tar)}   # the tar holds one top-level folder named like the tar
 
 python -m reflex.train --data "$DATA" --out "$OUT_DIR" --preset "$PRESET" --steps "$STEPS" --batch "$BATCH" \
   --device cuda --log-every 250 --save-every 2500 $EXTRA 2>&1 | tee "$OUT_DIR/train.log"

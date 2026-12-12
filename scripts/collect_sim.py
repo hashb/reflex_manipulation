@@ -1,6 +1,7 @@
-"""Collect scripted UR5e demonstrations in MuJoCo (with object disturbances and DART noise).
+"""Collect scripted UR5e demonstrations in sim (with object disturbances and DART noise).
 
     python scripts/collect_sim.py --out data/sim_pick --episodes 400 --workers 4
+    python scripts/collect_sim.py --out data/sim_pick_steel --episodes 400 --workers 4 --sim steel
 """
 from __future__ import annotations
 
@@ -14,6 +15,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from reflex.data import save_episode  # noqa: E402
+from reflex.config import SimConfig  # noqa: E402
+from reflex.envs import add_sim_args, make_env, sim_config_from_args  # noqa: E402
 from reflex.envs.ur5e_sim import EnvConfig, ScriptedExpert, UR5eCubeEnv  # noqa: E402
 
 INSTRUCTION = "pick up the red cube"
@@ -62,8 +65,8 @@ def run_episode(env: UR5eCubeEnv, rng: np.random.Generator, spt: int, record: bo
 
 
 def worker(args):
-    out, seeds, image_size, spt = args
-    env = UR5eCubeEnv(EnvConfig(image_size=image_size))
+    out, seeds, image_size, spt, sim = args
+    env = make_env(EnvConfig(image_size=image_size), SimConfig(**sim))
     stats = []
     for seed in seeds:
         ep = run_episode(env, np.random.default_rng(seed), spt)
@@ -82,14 +85,16 @@ def main():
     p.add_argument("--image-size", type=int, default=64)
     p.add_argument("--seed-offset", type=int, default=0)
     p.add_argument("--steps-per-turn", type=int, default=10)
+    add_sim_args(p)
     a = p.parse_args()
+    sim = vars(sim_config_from_args(a))
     seeds = list(range(a.seed_offset, a.seed_offset + a.episodes))
-    jobs = [(a.out, seeds[i :: a.workers], a.image_size, a.steps_per_turn) for i in range(a.workers)]
+    jobs = [(a.out, seeds[i :: a.workers], a.image_size, a.steps_per_turn, sim) for i in range(a.workers)]
     with mp.get_context("spawn").Pool(a.workers) as pool:
         stats = [s for r in pool.map(worker, jobs) for s in r]
     succ = np.mean([s for s, _ in stats])
     dist = np.mean([d > 0 for _, d in stats])
-    print(f"collected {len(stats)} episodes, expert success {succ:.1%}, disturbed {dist:.1%} -> {a.out}")
+    print(f"[{a.sim}] collected {len(stats)} episodes, expert success {succ:.1%}, disturbed {dist:.1%} -> {a.out}")
 
 
 if __name__ == "__main__":

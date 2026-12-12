@@ -24,19 +24,21 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from reflex.envs import add_sim_args, sim_config_from_args  # noqa: E402
+
 _W: dict = {}
 
 
-def _init(ckpt: str, device: str, threads: int) -> None:
+def _init(ckpt: str, device: str, threads: int, sim) -> None:
     import torch
 
     torch.set_num_threads(threads)
-    from reflex.envs.ur5e_sim import EnvConfig, UR5eCubeEnv
+    from reflex.envs import make_env
+    from reflex.envs.ur5e_sim import EnvConfig
     from reflex.policy import ReflexPolicy
 
     pol = ReflexPolicy(ckpt, device=device)
-    _W["ckpt"], _W["device"] = ckpt, device
-    _W["env"] = UR5eCubeEnv(EnvConfig(image_size=pol.cfg.image_size, cameras=pol.cfg.cameras))
+    _W["env"] = make_env(EnvConfig(image_size=pol.cfg.image_size, cameras=pol.cfg.cameras), sim)
     _W["policy"] = pol
 
 
@@ -112,6 +114,7 @@ def main():
     p.add_argument("--threads", type=int, default=1, help="torch threads per worker")
     p.add_argument("--device", default="cpu")
     p.add_argument("--out", default="runs/latency_sweep")
+    add_sim_args(p)
     a = p.parse_args()
 
     out = Path(a.out)
@@ -122,7 +125,7 @@ def main():
             jobs += [(mode, d, ep) for ep in range(a.episodes)]
     t0 = time.time()
     rows = []
-    with ProcessPoolExecutor(a.workers, initializer=_init, initargs=(a.ckpt, a.device, a.threads)) as ex:
+    with ProcessPoolExecutor(a.workers, initializer=_init, initargs=(a.ckpt, a.device, a.threads, sim_config_from_args(a))) as ex:
         for i, r in enumerate(ex.map(_job, jobs, chunksize=4)):
             rows.append(r)
             if (i + 1) % 50 == 0:
@@ -132,7 +135,7 @@ def main():
     import torch
 
     cfg = ReflexConfig.from_dict(torch.load(a.ckpt, map_location="cpu", weights_only=False)["cfg"])
-    summary = {}
+    summary = {"sim": a.sim}
     for d in a.delays:
         for mode in (["naive"] if d == 0 else a.modes):
             key = f"{'shared' if d == 0 else mode}_d{d}"

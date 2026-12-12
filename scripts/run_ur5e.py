@@ -44,6 +44,9 @@ def main():
     p.add_argument("--home", type=float, nargs=6, default=None, help="joint pose to moveJ to before starting")
     p.add_argument("--dry-run", action="store_true", help="run everything but never send motion commands")
     p.add_argument("--log", default=None, help="save commanded actions / stats to this .npz")
+    from reflex.envs import add_sim_args, sim_config_from_args
+
+    add_sim_args(p)  # physics backend for --backend sim
     a = p.parse_args()
 
     policy = ReflexPolicy(a.ckpt, device=a.device)
@@ -54,7 +57,7 @@ def main():
     if a.backend == "sim":
         from reflex.robot.interface import SimRobot
 
-        robot = SimRobot(cfg.image_size, cfg.cameras, control_hz=cfg.control_hz)
+        robot = SimRobot(cfg.image_size, cfg.cameras, control_hz=cfg.control_hz, sim=sim_config_from_args(a))
         safety.cfg.tcp_offset = 0.125  # flange -> fingertip of the sim gripper
         safety.cfg.workspace_min = (-0.9, -0.9, 0.0)
     else:

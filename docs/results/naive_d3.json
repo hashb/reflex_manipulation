@@ -1,0 +1,14 @@
+{
+  "ckpt": "runs/sim_tiny_l4/step15000.pt",
+  "sim": "mujoco",
+  "mode": "naive",
+  "delay_steps": 3,
+  "episodes": 30,
+  "success": 0.8666666666666667,
+  "success_disturbed": 0.8260869565217391,
+  "success_undisturbed": 1.0,
+  "n_disturbed": 23,
+  "mean_switch_jump_rad": 0.02287432268882791,
+  "mean_step_delta_rad": 0.009392854385077953,
+  "mean_jerk_rms": 1684.0705078125
+}

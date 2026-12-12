@@ -8,6 +8,8 @@ import argparse
 import copy
 import json
 import math
+import queue
+import threading
 import time
 from pathlib import Path
 
@@ -15,7 +17,7 @@ import numpy as np
 import torch
 
 from .config import make_config
-from .data import EpisodeDataset, Normalizer
+from .data import EpisodeDataset, Normalizer, to_device
 from .model import Reflex
 from .utils import autocast, pick_device
 
@@ -58,12 +60,16 @@ def main(argv=None):
     p.add_argument("--warmup", type=int, default=200)
     p.add_argument("--ema", type=float, default=0.999)
     p.add_argument("--val-frac", type=float, default=0.05)
+    p.add_argument("--val-episodes", type=int, default=32, help="held-out episodes scored at each log step")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--save-every", type=int, default=1000)
     p.add_argument("--device", default="auto", help="auto | cuda | mps | cpu")
     p.add_argument("--attn", default="sdpa", choices=["sdpa", "flex"],
                    help="sdpa: dense mask (works everywhere); flex: block-sparse FlexAttention (CUDA only)")
     p.add_argument("--threads", type=int, default=None)
+    p.add_argument("--prefetch", type=int, default=None,
+                   help="batches built ahead in a background thread (default: 4 on CUDA, 0 elsewhere)")
+    p.add_argument("--compile", action="store_true", help="torch.compile the training forward/backward (CUDA)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--set", nargs="*", default=[], help="config overrides, e.g. --set window_turns=8 chunk=16")
     a = p.parse_args(argv)
@@ -92,7 +98,10 @@ def main(argv=None):
     assert not use_flex or use_cuda, "FlexAttention needs CUDA; use --attn sdpa"
     if use_cuda:
         torch.backends.cuda.matmul.allow_tf32 = True
-    print(f"device: {dev}")
+    if use_cuda:
+        print(f"device: {dev} ({torch.cuda.get_device_name(dev)})")
+    else:
+        print(f"device: {dev}")
     model = Reflex(cfg).to(dev)
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     print(f"Reflex params: {model.num_params() / 1e6:.2f}M trainable")
@@ -116,38 +125,78 @@ def main(argv=None):
     (out / "config.json").write_text(json.dumps(cfg.to_dict(), indent=2))
     log = open(out / "log.jsonl", "a")
 
-    t0, losses, tokens = time.time(), [], 0
+    # On CUDA, batches are assembled on a background thread (numpy releases the GIL for the heavy
+    # copies), moved with pinned non-blocking transfers, and augmented on the GPU.
+    n_prefetch = a.prefetch if a.prefetch is not None else (4 if use_cuda else 0)
+
+    def make_batch(r, device=dev):
+        idx = r.integers(0, len(train_ds), a.batch).tolist()
+        return train_ds.batch(idx, r, max_turns=a.max_turns, device=device, shift_on_device=use_cuda, pin=use_cuda)
+
+    if n_prefetch > 0:
+        # The worker only builds pinned host batches; all CUDA work stays on the main thread.
+        q: queue.Queue = queue.Queue(maxsize=n_prefetch)
+        stop = threading.Event()
+        loader_rng = np.random.default_rng(a.seed + 1)
+
+        def producer():
+            while not stop.is_set():
+                b = make_batch(loader_rng, device=None)
+                while not stop.is_set():
+                    try:
+                        q.put(b, timeout=0.5)
+                        break
+                    except queue.Full:
+                        continue
+
+        threading.Thread(target=producer, daemon=True).start()
+        next_batch = lambda: to_device(q.get(), dev)
+    else:
+        stop = None
+        next_batch = lambda: make_batch(rng)
+
+    loss_fn = model.loss
+    if a.compile:
+        loss_fn = torch.compile(model.loss, dynamic=True)
+
+    t0, losses, tokens, best_val = time.time(), [], 0, float("inf")
     for step in range(1, a.steps + 1):
         model.train()
-        idx = rng.integers(0, len(train_ds), a.batch).tolist()
-        batch = train_ds.batch(idx, rng, max_turns=a.max_turns, device=dev)
+        batch = next_batch()
         with autocast(dev):
-            loss, _ = model.loss(batch, use_flex=use_flex)
+            loss, _ = loss_fn(batch, use_flex=use_flex)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         sched.step()
         ema_update(ema, model, min(a.ema, (1 + step) / (10 + step)))
-        losses.append(loss.item())
+        losses.append(loss.detach())
         tokens += batch["valid"].numel() * cfg.tokens_per_turn + a.batch * cfg.max_text
 
         if step % a.log_every == 0 or step == a.steps:
             ema.eval()
             with torch.no_grad(), autocast(dev):
-                vb = val_ds.batch(list(range(min(len(val_ds), 16))), np.random.default_rng(0), shift=0, device=dev)
+                vb = val_ds.batch(list(range(min(len(val_ds), a.val_episodes))), np.random.default_rng(0), shift=0,
+                                  device=dev)
                 torch.manual_seed(1234)
                 vloss, _ = ema.loss(vb, use_flex=use_flex)
-            rec = {"step": step, "loss": float(np.mean(losses)), "val_loss_ema": vloss.item(), "grad_norm": gn.item(),
+            rec = {"step": step, "loss": torch.stack(losses).float().mean().item(), "val_loss_ema": vloss.item(), "grad_norm": gn.item(),
                    "lr": sched.get_last_lr()[0], "elapsed_s": round(time.time() - t0, 1),
                    "tokens": tokens, "flops": 6.0 * n_flop_params * tokens, "params": n_flop_params}
+            if rec["val_loss_ema"] < best_val:
+                best_val = rec["val_loss_ema"]
+                save_checkpoint(out / "best.pt", model, ema, cfg, train_ds.norm, step, {"val_loss_ema": best_val})
+                rec["best"] = True
             print(json.dumps(rec), flush=True)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             losses = []
         if step % a.save_every == 0 or step == a.steps:
             save_checkpoint(out / "last.pt", model, ema, cfg, train_ds.norm, step)
-    print(f"done in {time.time() - t0:.0f}s -> {out / 'last.pt'}")
+    if stop is not None:
+        stop.set()
+    print(f"done in {time.time() - t0:.0f}s -> {out / 'last.pt'} (best val_loss_ema {best_val:.4f} -> {out / 'best.pt'})")
 
 
 if __name__ == "__main__":

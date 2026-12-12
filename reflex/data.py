@@ -89,6 +89,39 @@ def random_shift(frames: np.ndarray, pad: int, rng: np.random.Generator) -> np.n
     return np.stack([padded[i, dy[i] : dy[i] + H, dx[i] : dx[i] + W] for i in range(N)])
 
 
+def random_shift_torch(frames: torch.Tensor, pad: int, gen: torch.Generator | None = None) -> torch.Tensor:
+    """Same augmentation as random_shift, on the frames' device. frames (N, 3, H, W) uint8."""
+    if pad <= 0 or frames.numel() == 0:
+        return frames
+    N, C, H, W = frames.shape
+    padded = torch.nn.functional.pad(frames.float(), (pad, pad, pad, pad), mode="replicate").to(frames.dtype)
+    dx = torch.randint(0, 2 * pad + 1, (N,), device="cpu", generator=gen).to(frames.device)
+    dy = torch.randint(0, 2 * pad + 1, (N,), device="cpu", generator=gen).to(frames.device)
+    ys = (dy[:, None] + torch.arange(H, device=frames.device))[:, :, None]   # (N, H, 1)
+    xs = (dx[:, None] + torch.arange(W, device=frames.device))[:, None, :]   # (N, 1, W)
+    n = torch.arange(N, device=frames.device)[:, None, None]
+    return padded.permute(0, 2, 3, 1)[n, ys, xs].permute(0, 3, 1, 2).contiguous()
+
+
+def _map(b: dict, fn) -> dict:
+    return {k: ({c: fn(v) for c, v in x.items()} if isinstance(x, dict) else fn(x)) if k != "_shift" else x
+            for k, x in b.items()}
+
+
+def to_device(b: dict, device) -> dict:
+    """Move a host batch to `device` (non-blocking from pinned memory) and apply any deferred
+    on-device augmentation. Call it from the thread that will use the batch."""
+    b = dict(b)
+    shift = b.pop("_shift", None)
+    out = _map(b, lambda t: t.to(device, non_blocking=t.is_pinned()))
+    if shift is not None:
+        pad, seed = shift
+        gen = torch.Generator().manual_seed(seed)
+        for c, v in out["images"].items():
+            out["images"][c] = random_shift_torch(v.flatten(0, 1), pad, gen).view_as(v)
+    return out
+
+
 class EpisodeDataset:
     def __init__(self, paths: list[Path], cfg: ReflexConfig, normalizer: Normalizer | None = None):
         self.cfg = cfg
@@ -103,8 +136,12 @@ class EpisodeDataset:
         return len(self.episodes)
 
     def batch(self, idx: list[int], rng: np.random.Generator, max_turns: int | None = None,
-              shift: int = 4, device="cpu") -> dict:
+              shift: int = 4, device="cpu", shift_on_device: bool = False, pin: bool = False) -> dict:
+        """shift_on_device: skip the CPU augmentation and apply the same random shift after the
+        transfer (fast on a GPU). pin: page-locked host buffers + non_blocking copies (CUDA).
+        device=None returns the host batch; finish it with to_device() on the consuming thread."""
         cfg = self.cfg
+        cpu_shift = 0 if shift_on_device else shift
         eps = [self.episodes[i] for i in idx]
         spans = []
         for e in eps:
@@ -126,13 +163,12 @@ class EpisodeDataset:
             actions[b, :L] = self.norm.norm_action(ch)
             valid[b, :L] = True
             for c in cfg.cameras:
-                fr = random_shift(e["images"][c][s : s + L], shift, rng)
+                fr = random_shift(e["images"][c][s : s + L], cpu_shift, rng)
                 images[c][b, :L] = fr.transpose(0, 3, 1, 2)
-        to = lambda x: torch.from_numpy(x).to(device)
-        return {
-            "text_ids": text.to(device),
-            "state": to(state),
-            "actions": to(actions),
-            "valid": to(valid),
-            "images": {c: to(v) for c, v in images.items()},
-        }
+        out = {"text_ids": text, "state": torch.from_numpy(state), "actions": torch.from_numpy(actions),
+               "valid": torch.from_numpy(valid), "images": {c: torch.from_numpy(v) for c, v in images.items()}}
+        if pin:
+            out = _map(out, lambda t: t.pin_memory())
+        if shift_on_device and shift > 0:
+            out["_shift"] = (shift, int(rng.integers(0, 2**31)))
+        return to_device(out, device) if device is not None else out

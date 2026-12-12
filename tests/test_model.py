@@ -58,3 +58,19 @@ def test_loss_backward():
     loss.backward()
     assert torch.isfinite(loss)
     assert model.head.weight.grad.abs().sum() > 0
+
+
+def test_random_shift_torch_matches_numpy_semantics():
+    import numpy as np
+    import torch
+    from reflex.data import random_shift_torch
+
+    g = torch.Generator().manual_seed(0)
+    fr = torch.randint(0, 255, (5, 3, 12, 12), dtype=torch.uint8)
+    out = random_shift_torch(fr, 2, g)
+    assert out.shape == fr.shape and out.dtype == torch.uint8
+    # each output frame is a crop of the edge-padded input
+    padded = np.pad(fr.permute(0, 2, 3, 1).numpy(), ((0, 0), (2, 2), (2, 2), (0, 0)), mode="edge")
+    o = out.permute(0, 2, 3, 1).numpy()
+    for i in range(5):
+        assert any(np.array_equal(padded[i, dy:dy + 12, dx:dx + 12], o[i]) for dy in range(5) for dx in range(5))

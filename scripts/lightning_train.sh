@@ -5,7 +5,7 @@
 #   tar -cf sim_pick.tar -C data sim_pick
 #   lightning cp sim_pick.tar lit:///uploads/reflex/sim_pick.tar
 #   lightning job run reflex-train-1 \
-#     "curl -fsSL https://raw.githubusercontent.com/hashb/reflex_manipulation/main/scripts/lightning_train.sh | bash" \
+#     "python -c \"import urllib.request as u;print(u.urlopen('https://raw.githubusercontent.com/hashb/reflex_manipulation/main/scripts/lightning_train.sh').read().decode())\" | bash" \
 #     --image pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime --machine L4 --max-run-attempts 1 \
 #     -e STEPS=15000 -e BATCH=32
 #
@@ -29,7 +29,8 @@ cd "$WORK"
 if command -v git >/dev/null; then
   git clone --depth 1 --branch "$REF" "$REPO" repo
 else
-  mkdir repo && curl -fsSL "$REPO/archive/$REF.tar.gz" | tar -xz --strip-components=1 -C repo
+  mkdir repo && python -c "import sys,urllib.request;sys.stdout.buffer.write(urllib.request.urlopen(sys.argv[1]).read())" \
+    "$REPO/archive/$REF.tar.gz" | tar -xz --strip-components=1 -C repo
 fi
 cd repo
 # torch is already in the image; training needs only numpy on top (no MuJoCo).

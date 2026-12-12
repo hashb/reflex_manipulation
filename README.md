@@ -81,7 +81,7 @@ Everything below ran on a 4-core cloud CPU with no GPU, so it is early-training 
 
 The step-1000 model fits the demos but is not yet a working closed-loop policy. Next
 on a GPU: train the full 2,500+ steps (or longer, with more episodes). Then run
-`eval_sim.py` in both `--mode rtc` and `--mode naive` at delays 0–5 to measure how much
+`scripts/eval_latency_sweep.py` (RTC and naive at delays 0–5, paired seeds) to measure how much
 RTC helps under latency. That comparison has not been run yet.
 
 ## Install
@@ -117,6 +117,15 @@ python -m reflex.train --data data/sim_pick --out runs/sim_tiny --preset tiny --
 python scripts/eval_sim.py --ckpt runs/sim_tiny/last.pt --episodes 50 --delay 3 --mode rtc --video runs/rtc.mp4
 python scripts/eval_sim.py --ckpt runs/sim_tiny/last.pt --episodes 50 --delay 3 --mode naive
 python scripts/run_ur5e.py --ckpt runs/sim_tiny/last.pt --backend sim --episodes 5   # wall-clock async runtime
+```
+
+RTC vs naive chunk switching across simulated inference latencies (same held-out seeds
+for every setting; writes `summary.json`, per-episode `episodes.json` and a Markdown
+`table.md` with success rate, 95% CI, chunk-switch jump and RMS jerk):
+
+```bash
+python scripts/eval_latency_sweep.py --ckpt runs/sim_tiny/last.pt --episodes 100 \
+    --delays 0 1 2 3 4 5 --workers 4 --out runs/latency_sweep
 ```
 
 ### Steel physics backend

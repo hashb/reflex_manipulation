@@ -57,7 +57,32 @@ Chunks are 16 actions, the RTC prefix is at most 5 steps, and the window is 10 t
 
 ## Results (simulated UR5e)
 
-RESULTS_PLACEHOLDER
+Everything below ran on a 4-core cloud CPU with no GPU, so it is early-training only.
+
+* **Data:** 600 scripted episodes, 580 successful (the expert succeeds 96.7% of the
+  time). In 51% of episodes the cube is moved while the arm reaches for it. Each
+  episode is 6 s: 30 micro-turns and 300 actions.
+* **Training:** the `tiny` model (2.9M params). It ran about 1,000 of a planned 2,500
+  steps at batch 8 before CPU training was stopped. Held-out flow-matching loss
+  (EMA weights) fell from 1.87 at step 100 to 0.040 at step 1000 and was still
+  dropping.
+* **Open loop**, held-out demos, step 1000, RTC prefix of 3:
+  * mean joint error 0.012 rad (90th percentile 0.024 rad), about 1 cm at the fingertip;
+  * mean gripper error 0.03.
+* **Closed loop**, step 1000, 20 episodes, 60 ms simulated latency, RTC:
+  * success 5%: 1 of 4 undisturbed episodes, 0 of 16 disturbed;
+  * chunk switches are smooth: the mean joint jump at a switch (0.016 rad) matches a
+    normal 20 ms step (0.015 rad).
+* **Typical failure:** the arm reaches the right area, closes the gripper about 1–2 cm
+  off the cube, and does not re-approach after the cube is moved.
+* **Async runtime** (`run_ur5e.py --backend sim`, CPU): p50 inference latency per
+  micro-turn is 70 ms (observe + 4 denoising steps). That is well inside the
+  200 ms turn.
+
+The step-1000 model fits the demos but is not yet a working closed-loop policy. Next
+on a GPU: train the full 2,500+ steps (or longer, with more episodes). Then run
+`eval_sim.py` in both `--mode rtc` and `--mode naive` at delays 0–5 to measure how much
+RTC helps under latency. That comparison has not been run yet.
 
 ## Install
 

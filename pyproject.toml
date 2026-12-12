@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 robot = ["ur_rtde", "opencv-python"]
+dinov2 = ["transformers>=4.40"]
 dev = ["pytest"]
 
 [tool.setuptools.packages.find]

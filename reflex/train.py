@@ -31,6 +31,12 @@ def save_checkpoint(path, model, ema, cfg, norm: Normalizer, step: int, extra: d
     }, path)
 
 
+def flop_params(model: Reflex) -> int:
+    """Trainable non-embedding parameters (what the 6*N*D compute estimate counts)."""
+    skip = ("text_emb", "img_pos", "act_pos", "type_emb")
+    return sum(p.numel() for n, p in model.named_parameters() if p.requires_grad and not n.startswith(skip))
+
+
 @torch.no_grad()
 def ema_update(ema: torch.nn.Module, model: torch.nn.Module, decay: float) -> None:
     for pe, pm in zip(ema.parameters(), model.parameters()):
@@ -43,6 +49,8 @@ def main(argv=None):
     p.add_argument("--out", required=True)
     p.add_argument("--preset", default="tiny")
     p.add_argument("--steps", type=int, default=4000)
+    p.add_argument("--flops", type=float, default=None,
+                   help="train to this compute budget instead of --steps (6 * non-embedding params * tokens)")
     p.add_argument("--batch", type=int, default=8, help="episodes per batch")
     p.add_argument("--max-turns", type=int, default=None, help="crop long episodes to this many turns")
     p.add_argument("--lr", type=float, default=3e-4)
@@ -88,6 +96,12 @@ def main(argv=None):
     model = Reflex(cfg).to(dev)
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     print(f"Reflex params: {model.num_params() / 1e6:.2f}M trainable")
+    n_flop_params = flop_params(model)
+    tokens_per_step = a.batch * (cfg.max_text + cfg.tokens_per_turn * int(np.mean(
+        [min(len(e["state"]), a.max_turns or 10**9) for e in train_ds.episodes])))
+    if a.flops:
+        a.steps = max(1, math.ceil(a.flops / (6 * n_flop_params * tokens_per_step)))
+        print(f"compute budget {a.flops:.3g} FLOPs -> {a.steps} steps")
     decay, no_decay = [], []
     for n, prm in model.named_parameters():
         if prm.requires_grad:
@@ -102,7 +116,7 @@ def main(argv=None):
     (out / "config.json").write_text(json.dumps(cfg.to_dict(), indent=2))
     log = open(out / "log.jsonl", "a")
 
-    t0, losses = time.time(), []
+    t0, losses, tokens = time.time(), [], 0
     for step in range(1, a.steps + 1):
         model.train()
         idx = rng.integers(0, len(train_ds), a.batch).tolist()
@@ -116,6 +130,7 @@ def main(argv=None):
         sched.step()
         ema_update(ema, model, min(a.ema, (1 + step) / (10 + step)))
         losses.append(loss.item())
+        tokens += batch["valid"].numel() * cfg.tokens_per_turn + a.batch * cfg.max_text
 
         if step % a.log_every == 0 or step == a.steps:
             ema.eval()
@@ -124,7 +139,8 @@ def main(argv=None):
                 torch.manual_seed(1234)
                 vloss, _ = ema.loss(vb, use_flex=use_flex)
             rec = {"step": step, "loss": float(np.mean(losses)), "val_loss_ema": vloss.item(), "grad_norm": gn.item(),
-                   "lr": sched.get_last_lr()[0], "elapsed_s": round(time.time() - t0, 1)}
+                   "lr": sched.get_last_lr()[0], "elapsed_s": round(time.time() - t0, 1),
+                   "tokens": tokens, "flops": 6.0 * n_flop_params * tokens, "params": n_flop_params}
             print(json.dumps(rec), flush=True)
             log.write(json.dumps(rec) + "\n")
             log.flush()

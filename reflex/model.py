@@ -195,13 +195,17 @@ class ConvPatchEncoder(nn.Module):
 
 
 class DinoPatchEncoder(nn.Module):
-    """Frozen DINOv2 ViT-S/14 patches, average-pooled to patch_grid x patch_grid, then projected."""
+    """Frozen DINOv2 ViT-S/14 (Hugging Face `facebook/dinov2-small`) patch features,
+    average-pooled to patch_grid x patch_grid and projected to d_model."""
 
-    def __init__(self, cfg: ReflexConfig):
+    def __init__(self, cfg: ReflexConfig, name: str = "facebook/dinov2-small", res: int = 224):
         super().__init__()
-        self.backbone = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14")
+        from transformers import AutoModel
+
+        self.backbone = AutoModel.from_pretrained(name)
         self.backbone.requires_grad_(False).eval()
-        self.proj = nn.Linear(self.backbone.embed_dim, cfg.d_model)
+        self.res = res
+        self.proj = nn.Linear(self.backbone.config.hidden_size, cfg.d_model)
         self.pool = nn.AdaptiveAvgPool2d(cfg.patch_grid)
         self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1), persistent=False)
         self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
@@ -212,13 +216,13 @@ class DinoPatchEncoder(nn.Module):
         return self
 
     def forward(self, img_u8: torch.Tensor) -> torch.Tensor:
-        x = F.interpolate(img_u8.float() / 255.0, size=224, mode="bilinear", antialias=True)
+        x = F.interpolate(img_u8.float() / 255.0, size=self.res, mode="bilinear", antialias=True)
         x = (x - self.mean) / self.std
         with torch.no_grad():
-            p = self.backbone.forward_features(x)["x_norm_patchtokens"]  # (N, 256, C)
+            p = self.backbone(pixel_values=x).last_hidden_state[:, 1:]  # drop CLS -> (N, n*n, C)
         n = int(math.isqrt(p.shape[1]))
-        p = p.transpose(1, 2).reshape(p.shape[0], -1, n, n)
-        return self.proj(self.pool(p).flatten(2).transpose(1, 2))
+        p = p[:, -n * n :].transpose(1, 2).reshape(p.shape[0], -1, n, n)  # (skips register tokens if any)
+        return self.proj(self.pool(p.float()).flatten(2).transpose(1, 2))
 
 
 # ------------------------------------------------------------------------- model

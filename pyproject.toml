@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reflex-manipulation"
+version = "0.1.0"
+description = "Reflex: a small full-duplex action model (micro-turn streaming + RTC) tested on a UR5e"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5",
+    "numpy>=1.24",
+    "mujoco>=3.1",
+    "pillow",
+    "imageio[ffmpeg]",
+]
+
+[project.optional-dependencies]
+robot = ["ur_rtde", "opencv-python"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["reflex*", "scripts*"]
+
+[tool.setuptools.package-data]
+"reflex.envs" = ["*.xml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

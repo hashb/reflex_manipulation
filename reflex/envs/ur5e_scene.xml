@@ -1,0 +1,139 @@
+<!--
+  UR5e + simple parallel gripper + table + cube.
+
+  Arm kinematics (body frames, joint axes, home pose) follow the MuJoCo Menagerie
+  universal_robots_ur5e model, so joint angles match the real robot's convention.
+  Link geometry is simplified to capsules (no meshes needed). Arm bodies use
+  gravcomp so the position servos behave like the real robot's joint controllers.
+-->
+<mujoco model="ur5e_reflex">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="10"/>
+
+  <visual>
+    <global offwidth="320" offheight="320"/>
+    <quality shadowsize="1024"/>
+    <headlight ambient="0.4 0.4 0.4" diffuse="0.6 0.6 0.6"/>
+  </visual>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.55 0.5 0.45" rgb2="0.5 0.45 0.4" width="256" height="256"/>
+    <material name="table" texture="grid" texrepeat="6 6"/>
+    <material name="arm" rgba="0.75 0.78 0.82 1"/>
+    <material name="joint" rgba="0.2 0.45 0.75 1"/>
+    <material name="black" rgba="0.12 0.12 0.12 1"/>
+  </asset>
+
+  <default>
+    <default class="ur5e">
+      <joint axis="0 1 0" range="-6.28319 6.28319" armature="0.1" damping="1"/>
+      <geom type="capsule" material="arm" contype="1" conaffinity="1" group="1"/>
+      <default class="size3">
+        <general gaintype="fixed" biastype="affine" gainprm="10000" biasprm="0 -10000 -400" forcerange="-150 150"/>
+      </default>
+      <default class="size1">
+        <general gaintype="fixed" biastype="affine" gainprm="2500" biasprm="0 -2500 -100" forcerange="-28 28"/>
+      </default>
+    </default>
+    <default class="finger">
+      <joint type="slide" axis="0 1 0" range="0 0.045" armature="0.01" damping="5"/>
+      <geom type="box" material="black" friction="1.5 0.02 0.001" condim="4" solref="0.005 1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key" pos="0.4 -0.6 1.6" dir="-0.2 0.5 -1" diffuse="0.6 0.6 0.6" castshadow="true"/>
+    <geom name="floor" type="plane" size="2 2 0.05" pos="0 0 -0.75" rgba="0.3 0.3 0.32 1"/>
+    <geom name="table" type="box" size="0.6 0.75 0.02" pos="0.35 0 -0.02" material="table" friction="1 0.01 0.001"/>
+
+    <camera name="front" pos="1.1 0 0.65" xyaxes="0 1 0 -0.6 0 0.8" fovy="50"/>
+
+    <!-- UR5e mounted on the table at the origin, facing +x. -->
+    <body name="base" pos="0 0 0" quat="0 0 0 -1" childclass="ur5e">
+      <inertial pos="0 0 0" mass="4" diaginertia="0.0044 0.0044 0.0072"/>
+      <geom type="cylinder" size="0.075 0.045" pos="0 0 0.045" material="joint"/>
+      <body name="shoulder_link" pos="0 0 0.163" gravcomp="1">
+        <inertial pos="0 0 0" mass="3.7" diaginertia="0.0102675 0.0102675 0.00666"/>
+        <joint name="shoulder_pan_joint" axis="0 0 1"/>
+        <geom type="cylinder" size="0.06 0.06" material="joint"/>
+        <geom fromto="0 0 0 0 0.12 0" size="0.06"/>
+        <body name="upper_arm_link" pos="0 0.138 0" quat="1 0 1 0" gravcomp="1">
+          <inertial pos="0 0 0.2125" mass="8.393" diaginertia="0.133886 0.133886 0.0151074"/>
+          <joint name="shoulder_lift_joint"/>
+          <geom type="cylinder" size="0.06 0.07" quat="1 1 0 0" material="joint"/>
+          <geom fromto="0 0 0.06 0 0 0.42" size="0.054"/>
+          <body name="forearm_link" pos="0 -0.131 0.425" gravcomp="1">
+            <inertial pos="0 0 0.196" mass="2.275" diaginertia="0.0311796 0.0311796 0.004095"/>
+            <joint name="elbow_joint" range="-3.1415 3.1415"/>
+            <geom type="cylinder" size="0.05 0.06" quat="1 1 0 0" material="joint"/>
+            <geom fromto="0 0 0.05 0 0 0.39" size="0.04"/>
+            <body name="wrist_1_link" pos="0 0 0.392" quat="1 0 1 0" gravcomp="1">
+              <inertial pos="0 0.127 0" mass="1.219" diaginertia="0.0025599 0.0025599 0.0021942"/>
+              <joint name="wrist_1_joint"/>
+              <geom fromto="0 0 0 0 0.127 0" size="0.04" material="joint"/>
+              <body name="wrist_2_link" pos="0 0.127 0" gravcomp="1">
+                <inertial pos="0 0 0.1" mass="1.219" diaginertia="0.0025599 0.0025599 0.0021942"/>
+                <joint name="wrist_2_joint" axis="0 0 1"/>
+                <geom fromto="0 0 0 0 0 0.1" size="0.04"/>
+                <body name="wrist_3_link" pos="0 0 0.1" gravcomp="1">
+                  <inertial pos="0 0.0771 0" quat="1 0 0 1" mass="0.1889" diaginertia="0.000132134 9.90863e-05 9.90863e-05"/>
+                  <joint name="wrist_3_joint"/>
+                  <geom fromto="0 0 0 0 0.08 0" size="0.038" material="joint"/>
+                  <site name="attachment_site" pos="0 0.1 0" quat="-1 1 0 0"/>
+
+                  <!-- Parallel gripper attached at the tool flange; tool z points out of the flange. -->
+                  <body name="gripper" pos="0 0.1 0" quat="-1 1 0 0" gravcomp="1">
+                    <inertial pos="0 0 0.05" mass="0.6" diaginertia="0.0008 0.0008 0.0005"/>
+                    <geom type="cylinder" size="0.035 0.02" pos="0 0 0.0" material="black"/>
+                    <geom type="box" size="0.02 0.06 0.015" pos="0 0 0.035" material="black"/>
+                    <camera name="wrist" pos="0.055 0 0.03" xyaxes="0 1 0 0.95 0 0.3" fovy="75"/>
+                    <site name="tcp" pos="0 0 0.115" size="0.006" rgba="1 0 0 0.6" group="3"/>
+                    <body name="finger_left" pos="0 0 0.09" gravcomp="1" childclass="finger">
+                      <inertial pos="0 0 0" mass="0.05" diaginertia="1e-5 1e-5 1e-5"/>
+                      <joint name="finger_left_joint"/>
+                      <geom size="0.012 0.006 0.035" pos="0 0.006 0"/>
+                    </body>
+                    <body name="finger_right" pos="0 0 0.09" gravcomp="1" childclass="finger">
+                      <inertial pos="0 0 0" mass="0.05" diaginertia="1e-5 1e-5 1e-5"/>
+                      <joint name="finger_right_joint" axis="0 -1 0"/>
+                      <geom size="0.012 0.006 0.035" pos="0 -0.006 0"/>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+
+    <body name="cube" pos="0.5 0 0.02">
+      <freejoint name="cube_joint"/>
+      <inertial pos="0 0 0" mass="0.05" diaginertia="1.3e-5 1.3e-5 1.3e-5"/>
+      <geom name="cube" type="box" size="0.02 0.02 0.02" rgba="0.85 0.15 0.15 1" friction="1.5 0.02 0.001" condim="4"/>
+    </body>
+  </worldbody>
+
+  <contact>
+    <exclude body1="base" body2="shoulder_link"/>
+    <exclude body1="gripper" body2="finger_left"/>
+    <exclude body1="gripper" body2="finger_right"/>
+    <exclude body1="finger_left" body2="finger_right"/>
+  </contact>
+
+  <actuator>
+    <general class="size3" name="shoulder_pan" joint="shoulder_pan_joint" ctrlrange="-6.2831 6.2831"/>
+    <general class="size3" name="shoulder_lift" joint="shoulder_lift_joint" ctrlrange="-6.2831 6.2831"/>
+    <general class="size3" name="elbow" joint="elbow_joint" ctrlrange="-3.1415 3.1415"/>
+    <general class="size1" name="wrist_1" joint="wrist_1_joint" ctrlrange="-6.2831 6.2831"/>
+    <general class="size1" name="wrist_2" joint="wrist_2_joint" ctrlrange="-6.2831 6.2831"/>
+    <general class="size1" name="wrist_3" joint="wrist_3_joint" ctrlrange="-6.2831 6.2831"/>
+    <position name="finger_left" joint="finger_left_joint" kp="300" kv="10" forcerange="-25 25" ctrlrange="0 0.045"/>
+    <position name="finger_right" joint="finger_right_joint" kp="300" kv="10" forcerange="-25 25" ctrlrange="0 0.045"/>
+  </actuator>
+
+  <keyframe>
+    <key name="home" qpos="-1.5708 -1.5708 1.5708 -1.5708 -1.5708 0 0.045 0.045 0.5 0 0.02 1 0 0 0"
+         ctrl="-1.5708 -1.5708 1.5708 -1.5708 -1.5708 0 0.045 0.045"/>
+  </keyframe>
+</mujoco>

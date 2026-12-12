@@ -60,6 +60,7 @@ def main(argv=None):
     p.add_argument("--warmup", type=int, default=200)
     p.add_argument("--ema", type=float, default=0.999)
     p.add_argument("--val-frac", type=float, default=0.05)
+    p.add_argument("--val-episodes", type=int, default=32, help="held-out episodes scored at each log step")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--save-every", type=int, default=1000)
     p.add_argument("--device", default="auto", help="auto | cuda | mps | cpu")
@@ -158,7 +159,7 @@ def main(argv=None):
     if a.compile:
         loss_fn = torch.compile(model.loss, dynamic=True)
 
-    t0, losses, tokens = time.time(), [], 0
+    t0, losses, tokens, best_val = time.time(), [], 0, float("inf")
     for step in range(1, a.steps + 1):
         model.train()
         batch = next_batch()
@@ -176,12 +177,17 @@ def main(argv=None):
         if step % a.log_every == 0 or step == a.steps:
             ema.eval()
             with torch.no_grad(), autocast(dev):
-                vb = val_ds.batch(list(range(min(len(val_ds), 16))), np.random.default_rng(0), shift=0, device=dev)
+                vb = val_ds.batch(list(range(min(len(val_ds), a.val_episodes))), np.random.default_rng(0), shift=0,
+                                  device=dev)
                 torch.manual_seed(1234)
                 vloss, _ = ema.loss(vb, use_flex=use_flex)
             rec = {"step": step, "loss": torch.stack(losses).float().mean().item(), "val_loss_ema": vloss.item(), "grad_norm": gn.item(),
                    "lr": sched.get_last_lr()[0], "elapsed_s": round(time.time() - t0, 1),
                    "tokens": tokens, "flops": 6.0 * n_flop_params * tokens, "params": n_flop_params}
+            if rec["val_loss_ema"] < best_val:
+                best_val = rec["val_loss_ema"]
+                save_checkpoint(out / "best.pt", model, ema, cfg, train_ds.norm, step, {"val_loss_ema": best_val})
+                rec["best"] = True
             print(json.dumps(rec), flush=True)
             log.write(json.dumps(rec) + "\n")
             log.flush()
@@ -190,7 +196,7 @@ def main(argv=None):
             save_checkpoint(out / "last.pt", model, ema, cfg, train_ds.norm, step)
     if stop is not None:
         stop.set()
-    print(f"done in {time.time() - t0:.0f}s -> {out / 'last.pt'}")
+    print(f"done in {time.time() - t0:.0f}s -> {out / 'last.pt'} (best val_loss_ema {best_val:.4f} -> {out / 'best.pt'})")
 
 
 if __name__ == "__main__":

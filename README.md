@@ -203,6 +203,3 @@ and Robotiq URCap socket APIs but **has not been run on hardware yet**.
   per-token metadata a `seq_id` would extend.
 * **A background VLM** that conditions the stream. Today the text prefix is a fixed
   instruction.
-* **Skild AI's Steel simulator.** In Newton, Steel runs only on the CPU on macOS (its
-  GPU paths need CUDA). The Metal version is not public yet. Steel has no camera
-  rendering, and this policy is vision-based, so MuJoCo remains the simulator here.

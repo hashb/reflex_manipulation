@@ -1,5 +1,12 @@
 # reflex_manipulation
 
+![Reflex tiny policy picking a cube that gets moved mid-reach, simulated UR5e, 60 ms latency with RTC](docs/media/rtc_d3.gif)
+
+*Closed-loop rollouts of the `tiny` model (step 15,000) on the simulated UR5e with 60 ms of
+simulated inference latency and RTC. Left: front camera; right: wrist camera. In most episodes
+the cube is moved while the arm reaches for it. Full-rate videos: [RTC](docs/media/rtc_d3.mp4),
+[naive chunking](docs/media/naive_d3.mp4).*
+
 Reflex is a small **full-duplex action model** for reactive manipulation, tested on a
 UR5e. It is modeled on the "towards full-duplex action models in robotics" thread.
 The model runs in **micro-turns**: every 200 ms it takes in one new observation and
@@ -57,32 +64,49 @@ Chunks are 16 actions, the RTC prefix is at most 5 steps, and the window is 10 t
 
 ## Results (simulated UR5e)
 
-Everything below ran on a 4-core cloud CPU with no GPU, so it is early-training only.
+* **Data:** 2,000 scripted MuJoCo episodes, 1,935 kept (the expert succeeds 96.8% of the
+  time). In 53% of episodes the cube is moved while the arm reaches for it. Each episode is
+  6 s: 30 micro-turns and 300 actions. 1,839 episodes train, 96 are held out.
+* **Training:** the `tiny` model (2.9M params) on one NVIDIA L4 (Lightning AI), batch 32,
+  `--compile`, bf16, 0.2 s per step. It ran 15,000 steps (about 52 minutes). Held-out
+  flow-matching loss (EMA weights) fell to its minimum of 0.0144 at step 7,250, then rose to
+  0.025 by step 15,000 while the training loss kept falling to 0.007, so the model starts to
+  overfit 1.9k episodes after about 7k steps. `train.py` now also saves `best.pt` by held-out
+  loss. Log: [`docs/results/train_log_l4.jsonl`](docs/results/train_log_l4.jsonl).
+* **Closed loop**, step 15,000, MuJoCo, RTC vs naive chunk switching under simulated inference
+  latency (`scripts/eval_latency_sweep.py`, 50 episodes per row on the same seeds, about half
+  disturbed). Data: [`table.md`](docs/results/table.md), [`summary.json`](docs/results/summary.json).
 
-* **Data:** 600 scripted episodes, 580 successful (the expert succeeds 96.7% of the
-  time). In 51% of episodes the cube is moved while the arm reaches for it. Each
-  episode is 6 s: 30 micro-turns and 300 actions.
-* **Training:** the `tiny` model (2.9M params). It ran about 1,000 of a planned 2,500
-  steps at batch 8 before CPU training was stopped. Held-out flow-matching loss
-  (EMA weights) fell from 1.87 at step 100 to 0.040 at step 1000 and was still
-  dropping.
-* **Open loop**, held-out demos, step 1000, RTC prefix of 3:
-  * mean joint error 0.012 rad (90th percentile 0.024 rad), about 1 cm at the fingertip;
-  * mean gripper error 0.03.
-* **Closed loop**, step 1000, 20 episodes, 60 ms simulated latency, RTC:
-  * success 5%: 1 of 4 undisturbed episodes, 0 of 16 disturbed;
-  * chunk switches are smooth: the mean joint jump at a switch (0.016 rad) matches a
-    normal 20 ms step (0.015 rad).
-* **Typical failure:** the arm reaches the right area, closes the gripper about 1–2 cm
-  off the cube, and does not re-approach after the cube is moved.
-* **Async runtime** (`run_ur5e.py --backend sim`, CPU): p50 inference latency per
-  micro-turn is 70 ms (observe + 4 denoising steps). That is well inside the
-  200 ms turn.
+| latency | mode | success (95% CI) | disturbed / undisturbed | mean switch jump (rad) | worst switch jump per ep (rad) | RMS jerk (rad/s³) |
+|---|---|---|---|---|---|---|
+| 0 steps (0 ms) | d=0 (both) | 90% (79%–96%) | 0.87 / 1.00 | 0.0184 | 0.0600 | 1210.1 |
+| 1 step (20 ms) | naive | 90% (79%–96%) | 0.87 / 1.00 | 0.0198 | 0.0766 | 1335.3 |
+| 1 step (20 ms) | RTC | 88% (76%–94%) | 0.84 / 1.00 | 0.0098 | 0.0327 | 721.8 |
+| 2 steps (40 ms) | naive | 88% (76%–94%) | 0.85 / 1.00 | 0.0217 | 0.0984 | 1546.0 |
+| 2 steps (40 ms) | RTC | 90% (79%–96%) | 0.87 / 1.00 | 0.0089 | 0.0277 | 606.7 |
+| 3 steps (60 ms) | naive | 92% (81%–97%) | 0.90 / 1.00 | 0.0234 | 0.1201 | 1750.0 |
+| 3 steps (60 ms) | RTC | 86% (74%–93%) | 0.84 / 0.92 | 0.0085 | 0.0273 | 608.0 |
+| 4 steps (80 ms) | naive | 90% (79%–96%) | 0.87 / 1.00 | 0.0252 | 0.1408 | 1992.8 |
+| 4 steps (80 ms) | RTC | 84% (71%–92%) | 0.82 / 0.92 | 0.0086 | 0.0274 | 674.1 |
+| 5 steps (100 ms) | naive | 88% (76%–94%) | 0.85 / 1.00 | 0.0271 | 0.1614 | 2224.3 |
+| 5 steps (100 ms) | RTC | 78% (65%–87%) | 0.76 / 0.83 | 0.0086 | 0.0260 | 728.2 |
 
-The step-1000 model fits the demos but is not yet a working closed-loop policy. Next
-on a GPU: train the full 2,500+ steps (or longer, with more episodes). Then run
-`scripts/eval_latency_sweep.py` (RTC and naive at delays 0–5, paired seeds) to measure how much
-RTC helps under latency. That comparison has not been run yet.
+* **What it shows:**
+  * The policy works in closed loop: 90% success with no latency, including 87% of episodes
+    where the cube is moved mid-reach (the early CPU run at step 1,000 managed 5%).
+  * RTC makes chunk switches about 2.5x smoother at every latency: the mean jump at a switch
+    stays at 0.009 rad (a normal 20 ms step is also 0.009 rad) and the worst jump per episode
+    stays near 0.027 rad. Under naive switching the worst jump grows from 0.08 to 0.16 rad and
+    the jerk roughly doubles by 100 ms.
+  * Smoother is not yet more successful. Naive holds 88–92% success across 0–100 ms, while
+    RTC drops to 86% at 60 ms and 78% at 100 ms. At 100 ms, among paired seeds where only one
+    mode succeeded, naive won 9 and RTC 4. The intervals overlap at 50 episodes, so this needs
+    more episodes and a non-overfit checkpoint (`best.pt`) before drawing a conclusion.
+  * A single run at 60 ms with 30 episodes ([`rtc_d3.json`](docs/results/rtc_d3.json),
+    [`naive_d3.json`](docs/results/naive_d3.json)) gave RTC 80% and naive 87%; the videos at
+    the top are its first four episodes.
+* **Async runtime** (`run_ur5e.py --backend sim`, CPU, from the earlier run): p50 inference
+  latency per micro-turn is 70 ms (observe + 4 denoising steps), well inside the 200 ms turn.
 
 ## Install
 
@@ -126,6 +150,21 @@ for every setting; writes `summary.json`, per-episode `episodes.json` and a Mark
 ```bash
 python scripts/eval_latency_sweep.py --ckpt runs/sim_tiny/last.pt --episodes 100 \
     --delays 0 1 2 3 4 5 --workers 4 --out runs/latency_sweep
+```
+
+### Training on a GPU
+
+On CUDA, `reflex.train` assembles batches on a background thread (`--prefetch`, default 4),
+copies them from pinned memory, runs the image augmentation on the GPU, and trains in bf16
+(fp32 on pre-Ampere cards such as the T4). Add `--compile` to cut step time by about 30% after a
+~100 s warm-up. It keeps `last.pt` and `best.pt` (lowest held-out EMA loss). On one L4 the `tiny`
+model runs at 0.2 s per step at batch 32.
+
+[`scripts/lightning_train.sh`](scripts/lightning_train.sh) runs the whole thing in a Lightning AI
+Studio (see its header for the upload, Studio and machine commands):
+
+```bash
+STEPS=8000 BATCH=32 bash scripts/lightning_train.sh
 ```
 
 ### Steel physics backend

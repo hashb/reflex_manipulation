@@ -94,6 +94,15 @@ python scripts/eval_sim.py --ckpt runs/sim_tiny/last.pt --episodes 50 --delay 3 
 python scripts/run_ur5e.py --ckpt runs/sim_tiny/last.pt --backend sim --episodes 5   # wall-clock async runtime
 ```
 
+RTC vs naive chunk switching across simulated inference latencies (same held-out seeds
+for every setting; writes `summary.json`, per-episode `episodes.json` and a Markdown
+`table.md` with success rate, 95% CI, chunk-switch jump and RMS jerk):
+
+```bash
+python scripts/eval_latency_sweep.py --ckpt runs/sim_tiny/last.pt --episodes 100 \
+    --delays 0 1 2 3 4 5 --workers 4 --out runs/latency_sweep
+```
+
 Presets are in `reflex/config.py`:
 
 | preset | size | notes |

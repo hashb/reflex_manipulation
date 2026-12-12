@@ -33,6 +33,7 @@ def run(policy: ReflexPolicy, env: UR5eCubeEnv, seed: int, delay: int, mode: str
     switch_at = None
     jumps, steps_d = [], []
     prev_a = None
+    traj = []
     first_success = None
     n_disturbed = 0
     for t in range(env.max_steps):
@@ -55,11 +56,17 @@ def run(policy: ReflexPolicy, env: UR5eCubeEnv, seed: int, delay: int, mode: str
         if prev_a is not None and not (jumps and t == switch_at):
             steps_d.append(np.abs(a[:6] - prev_a[:6]).max())
         prev_a = a
+        traj.append(a[:6])
         env.step(a)
         if first_success is None and env.success():
             first_success = t / env.cfg.control_hz
-    return {"success": env.success(), "disturbed": n_disturbed > 0, "time_to_success": first_success,
-            "switch_jump": float(np.mean(jumps)) if jumps else 0.0, "step_delta": float(np.mean(steps_d))}
+    hz = env.cfg.control_hz
+    jerk = np.diff(np.asarray(traj), n=3, axis=0) * hz**3  # of the commanded joint targets
+    return {"success": bool(env.success()), "disturbed": n_disturbed > 0, "time_to_success": first_success,
+            "switch_jump": float(np.mean(jumps)) if jumps else 0.0,
+            "switch_jump_max": float(np.max(jumps)) if jumps else 0.0,
+            "step_delta": float(np.mean(steps_d)),
+            "jerk_rms": float(np.sqrt(np.mean(jerk**2)))}
 
 
 def main():
@@ -95,6 +102,7 @@ def main():
         "n_disturbed": int(dist.sum()),
         "mean_switch_jump_rad": float(np.mean([r["switch_jump"] for r in results])),
         "mean_step_delta_rad": float(np.mean([r["step_delta"] for r in results])),
+        "mean_jerk_rms": float(np.mean([r["jerk_rms"] for r in results])),
     }
     print(json.dumps(summary, indent=2))
     if a.json:

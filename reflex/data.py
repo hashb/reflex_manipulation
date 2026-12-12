@@ -103,6 +103,25 @@ def random_shift_torch(frames: torch.Tensor, pad: int, gen: torch.Generator | No
     return padded.permute(0, 2, 3, 1)[n, ys, xs].permute(0, 3, 1, 2).contiguous()
 
 
+def _map(b: dict, fn) -> dict:
+    return {k: ({c: fn(v) for c, v in x.items()} if isinstance(x, dict) else fn(x)) if k != "_shift" else x
+            for k, x in b.items()}
+
+
+def to_device(b: dict, device) -> dict:
+    """Move a host batch to `device` (non-blocking from pinned memory) and apply any deferred
+    on-device augmentation. Call it from the thread that will use the batch."""
+    b = dict(b)
+    shift = b.pop("_shift", None)
+    out = _map(b, lambda t: t.to(device, non_blocking=t.is_pinned()))
+    if shift is not None:
+        pad, seed = shift
+        gen = torch.Generator().manual_seed(seed)
+        for c, v in out["images"].items():
+            out["images"][c] = random_shift_torch(v.flatten(0, 1), pad, gen).view_as(v)
+    return out
+
+
 class EpisodeDataset:
     def __init__(self, paths: list[Path], cfg: ReflexConfig, normalizer: Normalizer | None = None):
         self.cfg = cfg
@@ -119,7 +138,8 @@ class EpisodeDataset:
     def batch(self, idx: list[int], rng: np.random.Generator, max_turns: int | None = None,
               shift: int = 4, device="cpu", shift_on_device: bool = False, pin: bool = False) -> dict:
         """shift_on_device: skip the CPU augmentation and apply the same random shift after the
-        transfer (fast on a GPU). pin: page-locked host buffers + non_blocking copies (CUDA)."""
+        transfer (fast on a GPU). pin: page-locked host buffers + non_blocking copies (CUDA).
+        device=None returns the host batch; finish it with to_device() on the consuming thread."""
         cfg = self.cfg
         cpu_shift = 0 if shift_on_device else shift
         eps = [self.episodes[i] for i in idx]
@@ -145,21 +165,10 @@ class EpisodeDataset:
             for c in cfg.cameras:
                 fr = random_shift(e["images"][c][s : s + L], cpu_shift, rng)
                 images[c][b, :L] = fr.transpose(0, 3, 1, 2)
-        def to(x):
-            t = torch.from_numpy(x) if isinstance(x, np.ndarray) else x
-            if pin:
-                t = t.pin_memory()
-            return t.to(device, non_blocking=pin)
-
-        out = {
-            "text_ids": to(text),
-            "state": to(state),
-            "actions": to(actions),
-            "valid": to(valid),
-            "images": {c: to(v) for c, v in images.items()},
-        }
+        out = {"text_ids": text, "state": torch.from_numpy(state), "actions": torch.from_numpy(actions),
+               "valid": torch.from_numpy(valid), "images": {c: torch.from_numpy(v) for c, v in images.items()}}
+        if pin:
+            out = _map(out, lambda t: t.pin_memory())
         if shift_on_device and shift > 0:
-            gen = torch.Generator().manual_seed(int(rng.integers(0, 2**31)))
-            for c, v in out["images"].items():
-                out["images"][c] = random_shift_torch(v.flatten(0, 1), shift, gen).view_as(v)
-        return out
+            out["_shift"] = (shift, int(rng.integers(0, 2**31)))
+        return to_device(out, device) if device is not None else out

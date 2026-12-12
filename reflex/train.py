@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from .config import make_config
-from .data import EpisodeDataset, Normalizer
+from .data import EpisodeDataset, Normalizer, to_device
 from .model import Reflex
 from .utils import autocast, pick_device
 
@@ -128,24 +128,19 @@ def main(argv=None):
     # copies), moved with pinned non-blocking transfers, and augmented on the GPU.
     n_prefetch = a.prefetch if a.prefetch is not None else (4 if use_cuda else 0)
 
-    def make_batch(r):
+    def make_batch(r, device=dev):
         idx = r.integers(0, len(train_ds), a.batch).tolist()
-        return train_ds.batch(idx, r, max_turns=a.max_turns, device=dev, shift_on_device=use_cuda, pin=use_cuda)
+        return train_ds.batch(idx, r, max_turns=a.max_turns, device=device, shift_on_device=use_cuda, pin=use_cuda)
 
     if n_prefetch > 0:
+        # The worker only builds pinned host batches; all CUDA work stays on the main thread.
         q: queue.Queue = queue.Queue(maxsize=n_prefetch)
         stop = threading.Event()
         loader_rng = np.random.default_rng(a.seed + 1)
 
         def producer():
-            stream = torch.cuda.Stream(dev) if use_cuda else None
             while not stop.is_set():
-                if stream is not None:
-                    with torch.cuda.stream(stream):
-                        b = make_batch(loader_rng)
-                    stream.synchronize()
-                else:
-                    b = make_batch(loader_rng)
+                b = make_batch(loader_rng, device=None)
                 while not stop.is_set():
                     try:
                         q.put(b, timeout=0.5)
@@ -154,7 +149,7 @@ def main(argv=None):
                         continue
 
         threading.Thread(target=producer, daemon=True).start()
-        next_batch = q.get
+        next_batch = lambda: to_device(q.get(), dev)
     else:
         stop = None
         next_batch = lambda: make_batch(rng)

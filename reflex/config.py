@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+import os
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass
@@ -75,3 +76,31 @@ def make_config(preset: str = "tiny", **overrides) -> ReflexConfig:
     cfg.validate()
     return cfg
 
+
+SIM_BACKENDS = ("mujoco", "steel")
+STEEL_ENGINES = ("auto", "newton", "metal")
+
+
+@dataclass
+class SimConfig:
+    """Which physics engine the simulated UR5e uses (data collection, eval, sim runtime).
+
+    backend:      "mujoco" (default) or "steel" (Skild AI's Steel solver; MuJoCo still renders the cameras).
+    steel_engine: "auto" picks "metal" (steel_metal, Apple silicon GPU) on an M-series Mac when it is
+                  installed, else "newton" (newton.solvers.SolverSteel: CUDA through Warp, or CPU).
+    steel_device: Warp device for the newton engine: "auto" (cuda:0 if available, else cpu), "cuda:0", "cpu".
+    steel_iterations: Steel solver iterations per substep.
+
+    The environment variables REFLEX_SIM and REFLEX_STEEL_ENGINE override the defaults.
+    """
+
+    backend: str = field(default_factory=lambda: os.environ.get("REFLEX_SIM", "mujoco"))
+    steel_engine: str = field(default_factory=lambda: os.environ.get("REFLEX_STEEL_ENGINE", "auto"))
+    steel_device: str = "auto"
+    steel_iterations: int = 12
+
+    def validate(self) -> None:
+        if self.backend not in SIM_BACKENDS:
+            raise ValueError(f"sim backend must be one of {SIM_BACKENDS}, not {self.backend!r}")
+        if self.steel_engine not in STEEL_ENGINES:
+            raise ValueError(f"steel engine must be one of {STEEL_ENGINES}, not {self.steel_engine!r}")

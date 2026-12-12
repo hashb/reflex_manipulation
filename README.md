@@ -119,6 +119,34 @@ python scripts/eval_sim.py --ckpt runs/sim_tiny/last.pt --episodes 50 --delay 3 
 python scripts/run_ur5e.py --ckpt runs/sim_tiny/last.pt --backend sim --episodes 5   # wall-clock async runtime
 ```
 
+### Steel physics backend
+
+The sim can also run on [Steel](https://steel.skild.ai), Skild AI's rigid-body solver.
+Pick it with `--sim steel` on `collect_sim.py`, `eval_sim.py` and `run_ur5e.py --backend sim`,
+or set `REFLEX_SIM=steel` (the default lives in `SimConfig` in `reflex/config.py`).
+Steel runs the physics. MuJoCo still renders the front and wrist cameras and provides IK
+for the scripted expert, since Steel has no renderer. Both load the same `ur5e_scene.xml`.
+
+| machine | Steel build (`--steel-engine`) | install |
+|---|---|---|
+| Linux + NVIDIA GPU | `newton` (Warp, CUDA) | `pip install -e ".[steel]"` |
+| Apple silicon Mac | `metal` ([steel-metal](https://github.com/skild-ai/steel-metal), Metal GPU) | build it: `git clone https://github.com/skild-ai/steel-metal && cd steel-metal && swift build -c release --product SteelC && pip install -e ./python` |
+| anything else | `newton` on the CPU | `pip install -e ".[steel]"` |
+
+`--steel-engine auto` (the default) uses `metal` when `steel_metal` is importable on an
+Apple silicon Mac and `newton` otherwise. `--steel-device cpu` forces Newton onto the CPU.
+
+```bash
+python scripts/collect_sim.py --out data/sim_pick_steel --episodes 600 --workers 4 --sim steel
+python scripts/eval_sim.py --ckpt runs/sim_tiny/last.pt --episodes 50 --delay 3 --sim steel
+```
+
+Neither Steel build reads MuJoCo `<general>` actuators or `gravcomp`, so
+`reflex/envs/steel_sim.py` sets the joint drives from the MuJoCo actuator gains and applies
+gravity compensation as a feed-forward torque. On 40 seeds the scripted expert succeeds
+40/40 in MuJoCo and 38/40 on Steel, so success rates are close but not identical across backends.
+Compare policies on the same backend.
+
 Presets are in `reflex/config.py`:
 
 | preset | size | notes |

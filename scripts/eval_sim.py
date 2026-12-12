@@ -18,6 +18,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from reflex.envs import add_sim_args, make_env, sim_config_from_args  # noqa: E402
 from reflex.envs.ur5e_sim import EnvConfig, UR5eCubeEnv  # noqa: E402
 from reflex.policy import ReflexPolicy  # noqa: E402
 from scripts.collect_sim import INSTRUCTION, disturbance_schedule  # noqa: E402
@@ -72,10 +73,11 @@ def main():
     p.add_argument("--video", default=None, help="write an mp4 of the first few episodes here")
     p.add_argument("--video-episodes", type=int, default=4)
     p.add_argument("--json", default=None)
+    add_sim_args(p)
     a = p.parse_args()
 
     policy = ReflexPolicy(a.ckpt, device=a.device)
-    env = UR5eCubeEnv(EnvConfig(image_size=policy.cfg.image_size, cameras=policy.cfg.cameras))
+    env = make_env(EnvConfig(image_size=policy.cfg.image_size, cameras=policy.cfg.cameras), sim_config_from_args(a))
     frames, results = [], []
     for ep in range(a.episodes):
         vid = [] if a.video and ep < a.video_episodes else None
@@ -88,7 +90,7 @@ def main():
     s = np.array([r["success"] for r in results])
     dist = np.array([r["disturbed"] for r in results])
     summary = {
-        "ckpt": a.ckpt, "mode": a.mode, "delay_steps": a.delay, "episodes": a.episodes,
+        "ckpt": a.ckpt, "sim": a.sim, "mode": a.mode, "delay_steps": a.delay, "episodes": a.episodes,
         "success": float(s.mean()),
         "success_disturbed": float(s[dist].mean()) if dist.any() else None,
         "success_undisturbed": float(s[~dist].mean()) if (~dist).any() else None,

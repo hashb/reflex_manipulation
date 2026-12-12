@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 robot = ["ur_rtde", "opencv-python"]
 dinov2 = ["transformers>=4.40"]
+steel = ["newton>=1.9"]  # Steel via newton.solvers.SolverSteel; the Mac Metal build is installed from source
 dev = ["pytest"]
 
 [tool.setuptools.packages.find]

@@ -39,13 +39,15 @@ class Robot(ABC):
 
 
 class SimRobot(Robot):
-    """The MuJoCo UR5e, stepped in wall-clock real time, so the async runner can be tested without hardware."""
+    """The simulated UR5e (MuJoCo or Steel, see SimConfig), stepped in wall-clock real time, so the async
+    runner can be tested without hardware."""
 
     def __init__(self, image_size: int = 64, cameras=("front", "wrist"), seed: int = 0, disturb: bool = True,
-                 control_hz: float = 50.0):
-        from ..envs.ur5e_sim import EnvConfig, UR5eCubeEnv
+                 control_hz: float = 50.0, sim=None):
+        from ..envs import make_env
+        from ..envs.ur5e_sim import EnvConfig
 
-        self.env = UR5eCubeEnv(EnvConfig(image_size=image_size, cameras=tuple(cameras), control_hz=control_hz))
+        self.env = make_env(EnvConfig(image_size=image_size, cameras=tuple(cameras), control_hz=control_hz), sim)
         self.control_hz = control_hz
         self.rng = np.random.default_rng(seed)
         self.disturb = disturb
